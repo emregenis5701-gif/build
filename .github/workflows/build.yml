@@ -1,1 +1,70 @@
-Test
+name: Build Without File Extensions
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip file gcc g++ clang make ninja-build zip
+
+      - name: Extract archive from root
+        run: |
+          ZIP_PATH="AR_IOS_VIP_XO_470_ALL_IN_ONE.zip"
+          if [ ! -f "$ZIP_PATH" ]; then
+            echo "Hata: $ZIP_PATH bulunamadı!"
+            exit 1
+          fi
+          rm -rf work_extracted build_out
+          mkdir -p work_extracted build_out
+          unzip -q -o "$ZIP_PATH" -d work_extracted
+
+      - name: Compile / process files ignoring extensions
+        run: |
+          set -e
+          idx=0
+          while IFS= read -r -d '' f; do
+            idx=$((idx + 1))
+            mime_desc="$(file -b "$f" || true)"
+            out_bin="build_out/item_${idx}"
+
+            case "$mime_desc" in
+              *"C++ source"*|*"C++ program"*)
+                g++ -O2 -w "$f" -o "$out_bin" 2>/dev/null || cp "$f" "$out_bin"
+                ;;
+              *"C source"*|*"C program"*)
+                gcc -O2 -w "$f" -o "$out_bin" 2>/dev/null || cp "$f" "$out_bin"
+                ;;
+              *"ASCII text"*|*"UTF-8 Unicode text"*|*"script"*)
+                gcc -O2 -w -x c "$f" -o "$out_bin" 2>/dev/null || \
+                g++ -O2 -w -x c++ "$f" -o "$out_bin" 2>/dev/null || \
+                cp "$f" "$out_bin"
+                ;;
+              *)
+                cp "$f" "$out_bin"
+                ;;
+            esac
+          done < <(find work_extracted -type f -print0)
+
+          ls -la build_out
+
+      - name: Package build output
+        run: |
+          zip -r -j release_build.zip build_out/*
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ar-ios-vip-xo-470-build
+          path: release_build.zip
+
