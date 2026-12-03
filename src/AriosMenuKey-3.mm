@@ -6,6 +6,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <CFNetwork/CFNetwork.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <sys/sysctl.h>
@@ -447,22 +448,14 @@ static void ARSimulateHardwareVolumeStep(BOOL volumeUp) {
         if (slider) {
             [slider setValue:targetVol animated:NO];
             [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
-            if (!volumeUp) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [slider setValue:currentVol animated:NO];
-                    [volView removeFromSuperview];
-                });
-            } else {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [slider setValue:currentVol animated:NO];
-                    [volView removeFromSuperview];
-                });
-            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [slider setValue:currentVol animated:NO];
+                [volView removeFromSuperview];
+            });
         } else {
             [volView removeFromSuperview];
         }
 
-        // Notify AVSystemController / NotificationCenter listeners used by volume-triggered mod menus
         NSString *reason = @"ExplicitVolumeChange";
         NSDictionary *userInfo = @{
             @"AVSystemController_AudioCategoryNotificationParameter": @"Audio/Video",
@@ -473,7 +466,6 @@ static void ARSimulateHardwareVolumeStep(BOOL volumeUp) {
                                                             object:nil
                                                           userInfo:userInfo];
 
-        // Also dispatch synthetic UIPressesEvent / physical volume button selectors if hooked
         SEL volSel = volumeUp ? NSSelectorFromString(@"handleVolumeUp") : NSSelectorFromString(@"handleVolumeDown");
         SEL altVolSel = volumeUp ? NSSelectorFromString(@"volumeUpPressed") : NSSelectorFromString(@"volumeDownPressed");
         for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"]) {
@@ -638,7 +630,6 @@ static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *prot
 
 static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows, BOOL simulateVolume) {
     if (simulateVolume) {
-        // Opening menu -> simulate Volume Down; Closing menu -> simulate Volume Up
         ARSimulateHardwareVolumeStep(!visible);
     }
 
@@ -978,13 +969,16 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) return;
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
+    __weak typeof(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         if (!data || err) return;
         UIImage *img = [UIImage imageWithData:data];
         if (!img) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.imgView.image = img;
-            self.fallbackLbl.hidden = YES;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.imgView.image = img;
+            strongSelf.fallbackLbl.hidden = YES;
         });
     }] resume];
 }
@@ -1015,8 +1009,12 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [pan setTranslation:CGPointZero inView:parent];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            self.didDrag = NO;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf) {
+                strongSelf.didDrag = NO;
+            }
         });
     }
 }
@@ -1155,7 +1153,6 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                                                  name:UIDeviceOrientationDidChangeNotification
                                                object:nil];
 
-    // Ensure floating icon is strictly hidden before valid key authorization
     [self hideFloatingIcon];
 
     ARTriggerExternalMenuCloseX([self protectedWindows]);
@@ -1185,11 +1182,17 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self playCenterIntroIfNeeded];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf playCenterIntroIfNeeded];
+        }
     });
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self evaluateSavedAuthOrShowModal];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf evaluateSavedAuthOrShowModal];
+        }
     });
 }
 
@@ -1233,7 +1236,10 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     icon.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
     __weak typeof(self) weakSelf = self;
     icon.onTap = ^{
-        [weakSelf handleIconTap];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf handleIconTap];
+        }
     };
     [iconWin.rootViewController.view addSubview:icon];
     _floatingIcon = icon;
@@ -1258,31 +1264,35 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 }
 
 - (void)handleOrientationChange {
+    __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CGRect b = [self overlayWindow].bounds;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+
+        CGRect b = [strongSelf overlayWindow].bounds;
         CGFloat scale = ARScreenScaleFactor(b);
-        if (self->_dimBackdrop) {
-            self->_dimBackdrop.frame = b;
+        if (strongSelf->_dimBackdrop) {
+            strongSelf->_dimBackdrop.frame = b;
         }
-        if (self->_authCard) {
+        if (strongSelf->_authCard) {
             BOOL isLandscape = b.size.width > b.size.height;
             CGFloat w = MIN((isLandscape ? 372.0 : 332.0) * scale, b.size.width - 32.0);
             CGFloat h = 308.0 * scale;
-            self->_authCard.frame = CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
+            strongSelf->_authCard.frame = CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
         }
-        if (self->_authorized && self->_expiryLbl) {
+        if (strongSelf->_authorized && strongSelf->_expiryLbl) {
             CGFloat lblW = 350.0 * scale;
             CGFloat lblH = 18.0 * scale;
-            self->_expiryLbl.frame = CGRectMake(14.0, b.size.height - lblH - 10.0, lblW, lblH);
+            strongSelf->_expiryLbl.frame = CGRectMake(14.0, b.size.height - lblH - 10.0, lblW, lblH);
         }
-        if (self->_authorized && self->_floatingIcon) {
-            CGFloat sz = self->_floatingIcon.bounds.size.width;
-            CGFloat cx = MIN(MAX(self->_floatingIcon.center.x, sz * 0.5 + 8.0), b.size.width - sz * 0.5 - 8.0);
-            CGFloat cy = MIN(MAX(self->_floatingIcon.center.y, sz * 0.5 + 8.0), b.size.height - sz * 0.5 - 8.0);
-            self->_floatingIcon.center = CGPointMake(cx, cy);
-            [self ensureFloatingIconVisible];
+        if (strongSelf->_authorized && strongSelf->_floatingIcon) {
+            CGFloat sz = strongSelf->_floatingIcon.bounds.size.width;
+            CGFloat cx = MIN(MAX(strongSelf->_floatingIcon.center.x, sz * 0.5 + 8.0), b.size.width - sz * 0.5 - 8.0);
+            CGFloat cy = MIN(MAX(strongSelf->_floatingIcon.center.y, sz * 0.5 + 8.0), b.size.height - sz * 0.5 - 8.0);
+            strongSelf->_floatingIcon.center = CGPointMake(cx, cy);
+            [strongSelf ensureFloatingIconVisible];
         } else {
-            [self hideFloatingIcon];
+            [strongSelf hideFloatingIcon];
         }
     });
 }
@@ -1369,14 +1379,17 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     NSURL *url = [NSURL URLWithString:ARPanelLogoURL()];
     if (!url) return;
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
+    __weak typeof(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         if (!data || err) return;
         UIImage *img = [UIImage imageWithData:data];
         if (!img) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.logoView) {
-                self.logoView.image = img;
-                self.logoFallbackLbl.hidden = YES;
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (strongSelf.logoView) {
+                strongSelf.logoView.image = img;
+                strongSelf.logoFallbackLbl.hidden = YES;
             }
         });
     }] resume];
@@ -1649,23 +1662,27 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     };
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
 
+    __weak typeof(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+
             if (err || !data) {
                 NSString *savedKey  = ARReadVault(@"auth_key");
                 NSString *savedExp  = ARReadVault(@"auth_exp");
                 NSString *savedUdid = ARReadVault(@"auth_udid");
                 NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
                 if ([savedKey isEqualToString:key] && [savedUdid isEqualToString:udid] && expTs > [[NSDate date] timeIntervalSince1970]) {
-                    self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+                    strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
                     if (!silent) {
-                        [self activateSessionWithWelcome:self->_welcomeText isFirstTimeAuth:NO];
+                        [strongSelf activateSessionWithWelcome:strongSelf->_welcomeText isFirstTimeAuth:NO];
                     }
                     return;
                 }
                 if (!silent) {
-                    [self setStatusMessage:ARText(@"Server connection failed", @"Sunucuya bağlanılamadı")
-                                     color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+                    [strongSelf setStatusMessage:ARText(@"Server connection failed", @"Sunucuya bağlanılamadı")
+                                           color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
                 }
                 return;
             }
@@ -1673,8 +1690,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
             NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if (![json isKindOfClass:[NSDictionary class]]) {
                 if (!silent) {
-                    [self setStatusMessage:ARText(@"Invalid server response", @"Geçersiz sunucu yanıtı")
-                                     color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+                    [strongSelf setStatusMessage:ARText(@"Invalid server response", @"Geçersiz sunucu yanıtı")
+                                           color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
                 }
                 return;
             }
@@ -1718,8 +1735,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                 }
                 if (cleanWelcome.length == 0) cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
 
-                self->_welcomeText = cleanWelcome;
-                self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+                strongSelf->_welcomeText = cleanWelcome;
+                strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
                 ARWriteVault(@"auth_key", key);
                 ARWriteVault(@"auth_udid", udid);
                 ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", expTs]);
@@ -1729,12 +1746,14 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
                 if (silent) return;
 
-                [self setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
+                [strongSelf setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
 
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    UIWindow *w = [self overlayWindow];
+                    __strong typeof(weakSelf) innerSelf = weakSelf;
+                    if (!innerSelf) return;
+                    UIWindow *w = [innerSelf overlayWindow];
                     ARPlayGlassConvergeTitle(w.rootViewController.view, ARScreenScaleFactor(w.bounds));
-                    [self activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
+                    [innerSelf activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
                 });
             } else {
                 ARClearSessionVault();
@@ -1752,12 +1771,12 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                     : [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
 
                 if (silent) {
-                    [self showAuthModal];
-                    [self setStatusMessage:finalMsg color:msgColor];
+                    [strongSelf showAuthModal];
+                    [strongSelf setStatusMessage:finalMsg color:msgColor];
                     return;
                 }
 
-                [self setStatusMessage:finalMsg color:msgColor];
+                [strongSelf setStatusMessage:finalMsg color:msgColor];
             }
         });
     }] resume];
@@ -1866,11 +1885,9 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     CGPoint iconCenter = _floatingIcon ? [_floatingIcon.superview convertPoint:_floatingIcon.center toView:win.rootViewController.view] : CGPointMake(40.0, 40.0);
 
     if (_menuOpen) {
-        // Icon tapped to open menu -> simulate Volume Down button press
         ARApplyExternalModMenuState(YES, [self protectedWindows], YES);
         ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 14);
     } else {
-        // Icon tapped again to close menu -> simulate Volume Up button press
         ARTriggerExternalMenuCloseX([self protectedWindows]);
         ARApplyExternalModMenuState(NO, [self protectedWindows], YES);
         ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 10);
