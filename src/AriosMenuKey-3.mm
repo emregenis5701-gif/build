@@ -261,7 +261,6 @@ static void ARPatchLoadedMachOImages(void) {
             vm_protect(mach_task_self(), (vm_address_t)secData, (vm_size_t)secSize, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
 
             for (unsigned long off = 0; off + 6 <= secSize; off++) {
-                // "RC HAX" (6 bytes) -> "AR VIP" (6 bytes)
                 if ((secData[off] == 'R' || secData[off] == 'r') &&
                     (secData[off+1] == 'C' || secData[off+1] == 'c') &&
                     (secData[off+2] == ' ' || secData[off+2] == '_' || secData[off+2] == '-') &&
@@ -277,7 +276,6 @@ static void ARPatchLoadedMachOImages(void) {
                     off += 5;
                     continue;
                 }
-                // Standalone C-string "RC\0" -> "AR\0"
                 if (off + 3 <= secSize &&
                     secData[off] == 'R' && secData[off+1] == 'C' && secData[off+2] == '\0' &&
                     (off == 0 || secData[off-1] == '\0')) {
@@ -1137,6 +1135,26 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     ARWriteVault(@"welcomed_once", @"1");
 }
 
+- (void)onStartupHideTick:(NSTimer *)timer {
+    (void)timer;
+    ARPatchLoadedMachOImages();
+    NSArray<UIWindow *> *protectedWins = [self protectedWindows];
+    for (UIWindow *w in ARAllAppWindows()) {
+        ARScanAndReplaceBrandInView(w, protectedWins);
+    }
+
+    if (!_authorized) {
+        [self hideFloatingIcon];
+    }
+
+    if (!_menuOpen) {
+        ARTriggerExternalMenuCloseX(protectedWins);
+        ARSetExternalModMenusVisible(NO, protectedWins);
+    } else if (_authorized) {
+        [self ensureFloatingIconVisible];
+    }
+}
+
 - (void)beginFlow {
     if (_started) return;
     _started = YES;
@@ -1158,29 +1176,15 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     ARTriggerExternalMenuCloseX([self protectedWindows]);
     ARApplyExternalModMenuState(NO, [self protectedWindows], NO);
 
-    __weak typeof(self) weakSelf = self;
-    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-
-        ARPatchLoadedMachOImages();
-        for (UIWindow *w in ARAllAppWindows()) {
-            ARScanAndReplaceBrandInView(w, [strongSelf protectedWindows]);
-        }
-
-        if (!strongSelf->_authorized) {
-            [strongSelf hideFloatingIcon];
-        }
-
-        if (!strongSelf->_menuOpen) {
-            ARTriggerExternalMenuCloseX([strongSelf protectedWindows]);
-            ARSetExternalModMenusVisible(NO, [strongSelf protectedWindows]);
-        } else if (strongSelf->_authorized) {
-            [strongSelf ensureFloatingIconVisible];
-        }
-    }];
+    [_startupHideTimer invalidate];
+    _startupHideTimer = [NSTimer timerWithTimeInterval:0.25
+                                                target:self
+                                              selector:@selector(onStartupHideTick:)
+                                              userInfo:nil
+                                               repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
 
+    __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
