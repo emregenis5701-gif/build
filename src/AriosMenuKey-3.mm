@@ -6,7 +6,6 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CFNetwork/CFNetwork.h>
-#import <CoreText/CoreText.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -14,9 +13,6 @@ extern "C" {
 #include <sys/sysctl.h>
 #include <sys/proc.h>
 #include <unistd.h>
-#include <mach-o/dyld.h>
-#include <mach-o/getsect.h>
-#include <mach/mach.h>
 }
 
 static NSString *ARMD5Hex(NSString *input) {
@@ -209,46 +205,41 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - Comprehensive Brand Replacement (RC HAX -> AR VIP, RC -> AR)
-
-static BOOL g_inBrandTransform = NO;
+#pragma mark - Safe Brand Replacement (RC HAX -> AR VIP, RC -> AR)
 
 static NSString *ARTransformBrandString(NSString *str) {
     if (![str isKindOfClass:[NSString class]] || str.length == 0) return str;
-    if (g_inBrandTransform) return str;
-    g_inBrandTransform = YES;
 
-    NSString *res = [str copy];
-
-    // 1. RC HAX / RC_HAX / RC-HAX / RCHAX / RC IOS -> AR VIP
-    NSArray<NSString *> *rcHaxPatterns = @[
-        @"\\bRC[\\s_\\-]*HAX\\b",
-        @"\\bRC[\\s_\\-]*IOS\\b",
-        @"RCHAX",
-        @"RC_HAX",
-        @"RC-HAX",
-        @"RC HAX"
+    NSArray<NSString *> *rcHaxVariants = @[
+        @"RC HAX", @"RC_HAX", @"RC-HAX", @"RCHAX",
+        @"rc hax", @"rc_hax", @"rc-hax", @"rchax",
+        @"Rc Hax", @"RcHax", @"RC IOS", @"rc ios"
     ];
-    for (NSString *pat in rcHaxPatterns) {
-        res = [res stringByReplacingOccurrencesOfString:pat
-                                           withString:@"AR VIP"
-                                              options:(NSRegularExpressionSearch | NSCaseInsensitiveSearch)
-                                                range:NSMakeRange(0, res.length)];
+
+    NSString *res = str;
+    for (NSString *pat in rcHaxVariants) {
+        if ([res rangeOfString:pat options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            res = [res stringByReplacingOccurrencesOfString:pat
+                                               withString:@"AR VIP"
+                                                  options:NSCaseInsensitiveSearch
+                                                    range:NSMakeRange(0, res.length)];
+        }
     }
 
-    // 2. Standalone or word-boundary RC -> AR (without touching already-transformed AR VIP)
     NSString *trimmed = [res stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([trimmed caseInsensitiveCompare:@"RC"] == NSOrderedSame) {
-        res = @"AR";
-    } else {
-        // Replace RC when surrounded by boundaries, spaces, punctuation, or non-letters
-        res = [res stringByReplacingOccurrencesOfString:@"(?<![A-Za-z0-9_])RC(?![A-Za-z0-9_])"
-                                           withString:@"AR"
-                                              options:(NSRegularExpressionSearch | NSCaseInsensitiveSearch)
+    if ([trimmed isEqualToString:@"RC"] || [trimmed isEqualToString:@"rc"] || [trimmed isEqualToString:@"Rc"]) {
+        res = [res stringByReplacingOccurrencesOfString:trimmed withString:@"AR"];
+    } else if ([res rangeOfString:@" RC " options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        res = [res stringByReplacingOccurrencesOfString:@" RC "
+                                           withString:@" AR "
+                                              options:NSCaseInsensitiveSearch
                                                 range:NSMakeRange(0, res.length)];
+    } else if ([res hasPrefix:@"RC "] || [res hasPrefix:@"rc "] || [res hasPrefix:@"Rc "]) {
+        res = [NSString stringWithFormat:@"AR%@", [res substringFromIndex:2]];
+    } else if ([res hasSuffix:@" RC"] || [res hasSuffix:@" rc"] || [res hasSuffix:@" Rc"]) {
+        res = [NSString stringWithFormat:@"%@AR", [res substringToIndex:res.length - 2]];
     }
 
-    g_inBrandTransform = NO;
     return res;
 }
 
@@ -266,97 +257,6 @@ static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) 
                     range:NSMakeRange(0, mut.length)];
     }
     return mut;
-}
-
-static void ARPatchLoadedMachOImages(void) {
-    static NSMutableSet<NSString *> *patchedImages = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        patchedImages = [NSMutableSet set];
-    });
-
-    uint32_t imgCount = _dyld_image_count();
-    for (uint32_t i = 0; i < imgCount; i++) {
-        const char *imgName = _dyld_get_image_name(i);
-        if (!imgName) continue;
-        NSString *path = [NSString stringWithUTF8String:imgName];
-        if (!path || [path hasPrefix:@"/System/Library"] || [path hasPrefix:@"/usr/lib"] || [path hasPrefix:@"/Developer"]) continue;
-        if ([patchedImages containsObject:path]) continue;
-
-        const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
-        if (!header || header->magic != MH_MAGIC_64) continue;
-
-        const char *sections[] = {"__cstring", "__const", "__data"};
-        const char *segments[] = {"__TEXT", "__DATA_CONST", "__DATA"};
-        BOOL anyPatched = NO;
-
-        for (int s = 0; s < 3; s++) {
-            unsigned long secSize = 0;
-            uint8_t *secData = getsectiondata(header, segments[s], sections[s], &secSize);
-            if (!secData || secSize < 2) continue;
-
-            kern_return_t protErr = vm_protect(mach_task_self(),
-                                               (vm_address_t)secData,
-                                               (vm_size_t)secSize,
-                                               FALSE,
-                                               VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-            if (protErr != KERN_SUCCESS) continue;
-
-            for (unsigned long off = 0; off + 6 <= secSize; off++) {
-                // Match 6-byte patterns: RC HAX / RC_HAX / RC-HAX -> AR VIP
-                if ((secData[off] == 'R' || secData[off] == 'r') &&
-                    (secData[off+1] == 'C' || secData[off+1] == 'c') &&
-                    (secData[off+2] == ' ' || secData[off+2] == '_' || secData[off+2] == '-') &&
-                    (secData[off+3] == 'H' || secData[off+3] == 'h') &&
-                    (secData[off+4] == 'A' || secData[off+4] == 'a') &&
-                    (secData[off+5] == 'X' || secData[off+5] == 'x')) {
-                    secData[off]   = 'A';
-                    secData[off+1] = 'R';
-                    secData[off+2] = ' ';
-                    secData[off+3] = 'V';
-                    secData[off+4] = 'I';
-                    secData[off+5] = 'P';
-                    off += 5;
-                    anyPatched = YES;
-                }
-            }
-
-            for (unsigned long off = 0; off + 2 <= secSize; off++) {
-                BOOL c1 = (secData[off] == 'R' || secData[off] == 'r');
-                BOOL c2 = (secData[off+1] == 'C' || secData[off+1] == 'c');
-                if (c1 && c2) {
-                    BOOL prevBoundary = (off == 0) || !(isalnum(secData[off-1]) || secData[off-1] == '_');
-                    BOOL nextBoundary = (off + 2 >= secSize) || !(isalnum(secData[off+2]) || secData[off+2] == '_');
-                    if (prevBoundary && nextBoundary) {
-                        secData[off]   = 'A';
-                        secData[off+1] = 'R';
-                        off += 1;
-                        anyPatched = YES;
-                    }
-                }
-            }
-        }
-        if (anyPatched) {
-            [patchedImages addObject:path];
-        }
-    }
-}
-
-// Hook NSString creation/formatting methods so dynamically created strings also transform
-static IMP orig_NSString_stringWithFormat = NULL;
-static NSString *hooked_NSString_stringWithFormat(id self, SEL _cmd, NSString *format, ...) {
-    va_list args;
-    va_start(args, format);
-    NSString *built = [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
-    return ARTransformBrandString(built);
-}
-
-static IMP orig_NSString_stringWithUTF8String = NULL;
-static NSString *hooked_NSString_stringWithUTF8String(id self, SEL _cmd, const char *nullTerminatedCString) {
-    if (!nullTerminatedCString) return nil;
-    NSString *raw = [NSString stringWithUTF8String:nullTerminatedCString];
-    return ARTransformBrandString(raw);
 }
 
 static IMP orig_UILabel_setText = NULL;
@@ -460,12 +360,6 @@ static CGSize hooked_NSString_drawInRect(NSString *self, SEL _cmd, CGRect rect, 
 static void ARInstallBrandHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        Method mFmt = class_getClassMethod([NSString class], @selector(stringWithFormat:));
-        if (mFmt) orig_NSString_stringWithFormat = method_setImplementation(mFmt, (IMP)hooked_NSString_stringWithFormat);
-
-        Method mUtf8 = class_getClassMethod([NSString class], @selector(stringWithUTF8String:));
-        if (mUtf8) orig_NSString_stringWithUTF8String = method_setImplementation(mUtf8, (IMP)hooked_NSString_stringWithUTF8String);
-
         Method m1 = class_getInstanceMethod([UILabel class], @selector(setText:));
         if (m1) orig_UILabel_setText = method_setImplementation(m1, (IMP)hooked_UILabel_setText);
 
@@ -623,6 +517,7 @@ static void ARSetAudioMutedState(BOOL muted) {
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
     UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return wins;
     if (@available(iOS 13.0, *)) {
         for (UIWindowScene *sc in app.connectedScenes) {
             for (UIWindow *w in sc.windows) {
@@ -700,7 +595,6 @@ static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *prot
 static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows, BOOL toggleAudio) {
     ARSetExternalModMenusVisible(visible, protectedWindows);
     if (toggleAudio) {
-        // 1st click (menuOpen = YES -> audio muted; menuOpen = NO -> audio unmuted)
         ARSetAudioMutedState(visible);
     }
 
@@ -1222,14 +1116,13 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
 - (void)onBrandSyncTick:(NSTimer *)timer {
     (void)timer;
-    ARPatchLoadedMachOImages();
     NSArray<UIWindow *> *protectedWins = [self protectedWindows];
     for (UIWindow *w in ARAllAppWindows()) {
         ARScanAndReplaceBrandInView(w, protectedWins);
     }
 }
 
-- (void)beginFlow {
+- (void)startAfterLaunch {
     if (_started) return;
     _started = YES;
     _authorized = NO;
@@ -1238,7 +1131,6 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
 
     ARInstallBrandHooks();
-    ARPatchLoadedMachOImages();
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleOrientationChange)
@@ -1246,12 +1138,10 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                                                object:nil];
 
     [self hideFloatingIcon];
-
-    // Hide external mod menu once on startup without auto-toggling loops
     ARSetExternalModMenusVisible(NO, [self protectedWindows]);
 
     [_brandSyncTimer invalidate];
-    _brandSyncTimer = [NSTimer timerWithTimeInterval:0.65
+    _brandSyncTimer = [NSTimer timerWithTimeInterval:0.80
                                               target:self
                                             selector:@selector(onBrandSyncTick:)
                                             userInfo:nil
@@ -1259,14 +1149,14 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [[NSRunLoop mainRunLoop] addTimer:_brandSyncTimer forMode:NSRunLoopCommonModes];
 
     __weak __typeof__(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf playCenterIntroIfNeeded];
         }
     });
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf evaluateSavedAuthOrShowModal];
@@ -1622,7 +1512,6 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [card addSubview:tf];
     _keyInput = tf;
 
-    // Small "Beni Hatırla" on the left right below the Key input, locked checked
     yCursor += inputH + (4 * scale);
     CGFloat remH = 18 * scale;
     UIButton *remBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1993,7 +1882,6 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 
     [self ensureFloatingIconVisible];
-    // Single tap toggles state directly without waiting for double tap
     _menuOpen = !_menuOpen;
     UIWindow *win = [self overlayWindow];
     CGPoint iconCenter = _floatingIcon ? [_floatingIcon.superview convertPoint:_floatingIcon.center toView:win.rootViewController.view] : CGPointMake(40.0, 40.0);
@@ -2011,7 +1899,22 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
 @end
 
+static void ARScheduleLaunchInit(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [[AriosMenuKeyManager shared] startAfterLaunch];
+        });
+    });
+}
+
 __attribute__((constructor))
 static void AriosEntry(void) {
-    [[AriosMenuKeyManager shared] beginFlow];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification * _Nonnull note) {
+        (void)note;
+        ARScheduleLaunchInit();
+    }];
+    ARScheduleLaunchInit();
 }
