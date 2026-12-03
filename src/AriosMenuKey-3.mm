@@ -967,13 +967,13 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) return;
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         if (!data || err) return;
         UIImage *img = [UIImage imageWithData:data];
         if (!img) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
             strongSelf.imgView.image = img;
             strongSelf.fallbackLbl.hidden = YES;
@@ -1007,9 +1007,9 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [pan setTranslation:CGPointZero inView:parent];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        __weak typeof(self) weakSelf = self;
+        __weak __typeof__(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (strongSelf) {
                 strongSelf.didDrag = NO;
             }
@@ -1184,16 +1184,16 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                                                repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
 
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf playCenterIntroIfNeeded];
         }
     });
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf evaluateSavedAuthOrShowModal];
         }
@@ -1238,9 +1238,9 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     CGFloat sz = 46.0 * scale;
     ARFloatingIconView *icon = [[ARFloatingIconView alloc] initWithFrame:CGRectMake(18.0, 22.0, sz, sz)];
     icon.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     icon.onTap = ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf handleIconTap];
         }
@@ -1268,9 +1268,9 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 }
 
 - (void)handleOrientationChange {
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
 
         CGRect b = [strongSelf overlayWindow].bounds;
@@ -1383,13 +1383,13 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     NSURL *url = [NSURL URLWithString:ARPanelLogoURL()];
     if (!url) return;
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         if (!data || err) return;
         UIImage *img = [UIImage imageWithData:data];
         if (!img) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
             if (strongSelf.logoView) {
                 strongSelf.logoView.image = img;
@@ -1666,10 +1666,10 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     };
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
 
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
 
             if (err || !data) {
@@ -1753,7 +1753,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                 [strongSelf setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
 
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    __strong typeof(weakSelf) innerSelf = weakSelf;
+                    __strong __typeof__(weakSelf) innerSelf = weakSelf;
                     if (!innerSelf) return;
                     UIWindow *w = [innerSelf overlayWindow];
                     ARPlayGlassConvergeTitle(w.rootViewController.view, ARScreenScaleFactor(w.bounds));
