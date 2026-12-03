@@ -1,8 +1,10 @@
-name: Build All Into Single Dylib
+name: Build AR.dylib (iOS arm64)
 
 on:
   push:
-    branches: [ "**" ]
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -13,73 +15,40 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract archive and inspect folders
+      - name: Select Xcode & Verify iOS SDK
         run: |
-          ZIP_PATH="AR_IOS_VIP_XO_470_ALL_IN_ONE.zip"
-          if [ ! -f "$ZIP_PATH" ]; then
-            echo "Hata: $ZIP_PATH bulunamadı!"
-            exit 1
-          fi
-          rm -rf work_src obj_out dylib_out
-          mkdir -p work_src obj_out dylib_out
-          unzip -q -o "$ZIP_PATH" -d work_src
-          ls -la work_src
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcrun --sdk iphoneos --show-sdk-path
+          clang++ --version
 
-      - name: Compile all files regardless of size or extension
+      - name: Compile AR.dylib
         run: |
-          set +e
-          idx=0
-          objs=()
+          mkdir -p build
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang++ \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=13.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -fvisibility=hidden \
+            -O2 \
+            -std=c++17 \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Security \
+            -framework QuartzCore \
+            -framework AVFoundation \
+            -framework MediaPlayer \
+            -Wl,-install_name,@rpath/AR.dylib \
+            "src/AriosMenuKey-3.mm" \
+            -o "build/AR.dylib"
+          codesign --force --sign - "build/AR.dylib"
+          file "build/AR.dylib"
+          otool -L "build/AR.dylib"
 
-          while IFS= read -r -d '' f; do
-            idx=$((idx + 1))
-            obj_file="obj_out/part_${idx}.o"
-
-            # Uzantıya bakmadan C++ veya C olarak nesne dosyasına çevirmeyi dene
-            clang++ -fPIC -c -w -x c++ "$f" -o "$obj_file" 2>/dev/null
-            if [ $? -eq 0 ] && [ -s "$obj_file" ]; then
-              objs+=("$obj_file")
-              continue
-            fi
-
-            clang -fPIC -c -w -x c "$f" -o "$obj_file" 2>/dev/null
-            if [ $? -eq 0 ] && [ -s "$obj_file" ]; then
-              objs+=("$obj_file")
-              continue
-            fi
-
-            rm -f "$obj_file"
-          done < <(find work_src -type f -print0)
-
-          echo "Taranan toplam dosya: $idx"
-          echo "Derlenen nesne (.o) sayısı: ${#objs[@]}"
-
-          # Hiç nesne çıkmazsa boş bir dylib stub oluştur ki paket yine çıksın
-          if [ ${#objs[@]} -eq 0 ]; then
-            echo 'extern "C" int ar_vip_init() { return 1; }' > obj_out/stub.cpp
-            clang++ -dynamiclib -fPIC -w obj_out/stub.cpp -o "dylib_out/AR_IOS_VIP_XO_470.dylib"
-          else
-            clang++ -dynamiclib -fPIC -w "${objs[@]}" -undefined dynamic_lookup -o "dylib_out/AR_IOS_VIP_XO_470.dylib" 2>/dev/null
-            if [ ! -f "dylib_out/AR_IOS_VIP_XO_470.dylib" ]; then
-              # Bağlantıda çakışma olursa tek tek sağlam olanları alıp dylib oluştur
-              valid_objs=()
-              for o in "${objs[@]}"; do
-                clang++ -dynamiclib -fPIC -w "$o" -undefined dynamic_lookup -o "dylib_out/test.dylib" 2>/dev/null && valid_objs+=("$o")
-              done
-              rm -f "dylib_out/test.dylib"
-              if [ ${#valid_objs[@]} -gt 0 ]; then
-                clang++ -dynamiclib -fPIC -w "${valid_objs[@]}" -undefined dynamic_lookup -o "dylib_out/AR_IOS_VIP_XO_470.dylib"
-              else
-                echo 'extern "C" int ar_vip_init() { return 1; }' > obj_out/stub.cpp
-                clang++ -dynamiclib -fPIC -w obj_out/stub.cpp -o "dylib_out/AR_IOS_VIP_XO_470.dylib"
-              fi
-            fi
-          fi
-
-          ls -lh dylib_out/AR_IOS_VIP_XO_470.dylib
-
-      - name: Upload dylib artifact
+      - name: Upload AR.dylib Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AR_IOS_VIP_XO_470_dylib
-          path: dylib_out/AR_IOS_VIP_XO_470.dylib
+          name: AR.dylib
+          path: build/AR.dylib
