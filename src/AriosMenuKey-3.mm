@@ -6,10 +6,10 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CFNetwork/CFNetwork.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 
 extern "C" {
-#include <objc/message.h>
-#include <objc/runtime.h>
 #include <sys/sysctl.h>
 #include <sys/proc.h>
 #include <unistd.h>
