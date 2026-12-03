@@ -230,8 +230,8 @@ static NSString *ARTransformBrandString(NSString *str) {
     NSString *trimmed = [res stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([trimmed isEqualToString:@"RC"] || [trimmed isEqualToString:@"rc"] || [trimmed isEqualToString:@"Rc"]) {
         res = [res stringByReplacingOccurrencesOfString:trimmed withString:@"AR"];
-    } else if ([res rangeOfString:@"\\bRC\\b" options:NSRegularExpressionSearch].location != NSNotFound) {
-        res = [res stringByReplacingOccurrencesOfString:@"\\bRC\\b"
+    } else if ([res rangeOfString:@"\bRC\b" options:NSRegularExpressionSearch].location != NSNotFound) {
+        res = [res stringByReplacingOccurrencesOfString:@"\bRC\b"
                                            withString:@"AR"
                                               options:NSRegularExpressionSearch
                                                 range:NSMakeRange(0, res.length)];
@@ -279,8 +279,8 @@ static void ARPatchLoadedMachOImages(void) {
                     continue;
                 }
                 if (off + 3 <= secSize &&
-                    secData[off] == 'R' && secData[off+1] == 'C' && secData[off+2] == '\0' &&
-                    (off == 0 || secData[off-1] == '\0')) {
+                    secData[off] == 'R' && secData[off+1] == 'C' && secData[off+2] == ' ' &&
+                    (off == 0 || secData[off-1] == ' ')) {
                     secData[off]   = 'A';
                     secData[off+1] = 'R';
                     off += 2;
