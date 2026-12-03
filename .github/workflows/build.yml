@@ -1,54 +1,47 @@
-name: Build AR.dylib (iOS arm64)
+name: build-dylib
 
 on:
   push:
-    branches: [ main, master ]
+    branches: ["main"]
   pull_request:
-    branches: [ main, master ]
+    branches: ["main"]
   workflow_dispatch:
 
 jobs:
   build-dylib:
-    runs-on: macos-latest
-
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode & Verify iOS SDK
-        run: |
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-          xcrun --sdk iphoneos --show-sdk-path
-          clang++ --version
-
       - name: Compile AR.dylib
         run: |
-          mkdir -p build
-          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          xcrun --sdk iphoneos clang++ \
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          clang++ \
             -arch arm64 \
             -isysroot "$SDK_PATH" \
             -miphoneos-version-min=13.0 \
-            -dynamiclib \
             -fobjc-arc \
-            -fvisibility=hidden \
+            -std=gnu++17 \
             -O2 \
-            -std=c++17 \
+            -dynamiclib \
             -framework Foundation \
             -framework UIKit \
-            -framework Security \
+            -framework CoreGraphics \
             -framework QuartzCore \
+            -framework Security \
             -framework AVFoundation \
-            -framework MediaPlayer \
-            -Wl,-install_name,@rpath/AR.dylib \
-            "src/AriosMenuKey-3.mm" \
-            -o "build/AR.dylib"
-          codesign --force --sign - "build/AR.dylib"
-          file "build/AR.dylib"
-          otool -L "build/AR.dylib"
+            -framework CFNetwork \
+            -lobjc \
+            src/AriosMenuKey-3.mm \
+            -o AR.dylib
+          file AR.dylib
+          ls -lh AR.dylib
 
       - name: Upload AR.dylib Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AR.dylib
-          path: build/AR.dylib
+          name: AR-dylib-arm64
+          path: AR.dylib
+          if-no-files-found: error
