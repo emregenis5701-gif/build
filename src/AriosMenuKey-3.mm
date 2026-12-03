@@ -6,6 +6,8 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CFNetwork/CFNetwork.h>
+
+extern "C" {
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <sys/sysctl.h>
@@ -13,6 +15,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach/mach.h>
+}
 
 static NSString *ARMD5Hex(NSString *input) {
     const char *cStr = [input UTF8String];
