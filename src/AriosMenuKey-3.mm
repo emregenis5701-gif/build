@@ -11,6 +11,7 @@ extern "C" {
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <sys/sysctl.h>
+#include <sys/proc.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
@@ -230,8 +231,8 @@ static NSString *ARTransformBrandString(NSString *str) {
     NSString *trimmed = [res stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([trimmed isEqualToString:@"RC"] || [trimmed isEqualToString:@"rc"] || [trimmed isEqualToString:@"Rc"]) {
         res = [res stringByReplacingOccurrencesOfString:trimmed withString:@"AR"];
-    } else if ([res rangeOfString:@"\bRC\b" options:NSRegularExpressionSearch].location != NSNotFound) {
-        res = [res stringByReplacingOccurrencesOfString:@"\bRC\b"
+    } else if ([res rangeOfString:@"\\bRC\\b" options:NSRegularExpressionSearch].location != NSNotFound) {
+        res = [res stringByReplacingOccurrencesOfString:@"\\bRC\\b"
                                            withString:@"AR"
                                               options:NSRegularExpressionSearch
                                                 range:NSMakeRange(0, res.length)];
@@ -260,7 +261,12 @@ static void ARPatchLoadedMachOImages(void) {
             uint8_t *secData = getsectiondata(header, segments[s], sections[s], &secSize);
             if (!secData || secSize < 6) continue;
 
-            vm_protect(mach_task_self(), (vm_address_t)secData, (vm_size_t)secSize, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            kern_return_t protErr = vm_protect(mach_task_self(),
+                                               (vm_address_t)secData,
+                                               (vm_size_t)secSize,
+                                               FALSE,
+                                               VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            if (protErr != KERN_SUCCESS) continue;
 
             for (unsigned long off = 0; off + 6 <= secSize; off++) {
                 if ((secData[off] == 'R' || secData[off] == 'r') &&
@@ -279,8 +285,8 @@ static void ARPatchLoadedMachOImages(void) {
                     continue;
                 }
                 if (off + 3 <= secSize &&
-                    secData[off] == 'R' && secData[off+1] == 'C' && secData[off+2] == ' ' &&
-                    (off == 0 || secData[off-1] == ' ')) {
+                    secData[off] == 'R' && secData[off+1] == 'C' && secData[off+2] == ' ' &&
+                    (off == 0 || secData[off-1] == ' ')) {
                     secData[off]   = 'A';
                     secData[off+1] = 'R';
                     off += 2;
@@ -303,7 +309,9 @@ static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
             self.layer.shadowOffset = CGSizeZero;
         }
     }
-    ((void (*)(id, SEL, NSString *))orig_UILabel_setText)(self, _cmd, updated);
+    if (orig_UILabel_setText) {
+        ((void (*)(id, SEL, NSString *))orig_UILabel_setText)(self, _cmd, updated);
+    }
 }
 
 static IMP orig_UILabel_setAttributedText = NULL;
@@ -318,17 +326,23 @@ static void hooked_UILabel_setAttributedText(UILabel *self, SEL _cmd, NSAttribut
                             value:ARRedTitleColor(1.0)
                             range:NSMakeRange(0, mut.length)];
             }
-            ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, mut);
+            if (orig_UILabel_setAttributedText) {
+                ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, mut);
+            }
             return;
         }
     }
-    ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, attrText);
+    if (orig_UILabel_setAttributedText) {
+        ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, attrText);
+    }
 }
 
 static IMP orig_UIButton_setTitle = NULL;
 static void hooked_UIButton_setTitle(UIButton *self, SEL _cmd, NSString *title, UIControlState state) {
     NSString *updated = ARTransformBrandString(title);
-    ((void (*)(id, SEL, NSString *, UIControlState))orig_UIButton_setTitle)(self, _cmd, updated, state);
+    if (orig_UIButton_setTitle) {
+        ((void (*)(id, SEL, NSString *, UIControlState))orig_UIButton_setTitle)(self, _cmd, updated, state);
+    }
 }
 
 static IMP orig_CATextLayer_setString = NULL;
@@ -337,11 +351,15 @@ static void hooked_CATextLayer_setString(CATextLayer *self, SEL _cmd, id str) {
         NSString *updated = ARTransformBrandString((NSString *)str);
         if (![updated isEqualToString:(NSString *)str]) {
             self.foregroundColor = ARRedTitleColor(1.0).CGColor;
-            ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, updated);
+            if (orig_CATextLayer_setString) {
+                ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, updated);
+            }
             return;
         }
     }
-    ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, str);
+    if (orig_CATextLayer_setString) {
+        ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, str);
+    }
 }
 
 static void ARInstallBrandHooks(void) {
