@@ -6,6 +6,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CFNetwork/CFNetwork.h>
+#import <CoreText/CoreText.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -208,58 +209,91 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - Runtime String & UI Brand Replacement (RC HAX -> AR VIP, RC -> AR)
+#pragma mark - Comprehensive Brand Replacement (RC HAX -> AR VIP, RC -> AR)
+
+static BOOL g_inBrandTransform = NO;
 
 static NSString *ARTransformBrandString(NSString *str) {
     if (![str isKindOfClass:[NSString class]] || str.length == 0) return str;
-    NSString *res = str;
+    if (g_inBrandTransform) return str;
+    g_inBrandTransform = YES;
 
-    NSArray<NSString *> *rcHaxVariants = @[
-        @"RC HAX", @"RC_HAX", @"RC-HAX", @"RCHAX",
-        @"rc hax", @"rc_hax", @"rc-hax", @"rchax",
-        @"Rc Hax", @"RcHax", @"RC IOS", @"rc ios"
+    NSString *res = [str copy];
+
+    // 1. RC HAX / RC_HAX / RC-HAX / RCHAX / RC IOS -> AR VIP
+    NSArray<NSString *> *rcHaxPatterns = @[
+        @"\\bRC[\\s_\\-]*HAX\\b",
+        @"\\bRC[\\s_\\-]*IOS\\b",
+        @"RCHAX",
+        @"RC_HAX",
+        @"RC-HAX",
+        @"RC HAX"
     ];
-    for (NSString *pat in rcHaxVariants) {
-        if ([res rangeOfString:pat options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            res = [res stringByReplacingOccurrencesOfString:pat
-                                               withString:@"AR VIP"
-                                                  options:NSCaseInsensitiveSearch
-                                                    range:NSMakeRange(0, res.length)];
-        }
-    }
-
-    NSString *trimmed = [res stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([trimmed isEqualToString:@"RC"] || [trimmed isEqualToString:@"rc"] || [trimmed isEqualToString:@"Rc"]) {
-        res = [res stringByReplacingOccurrencesOfString:trimmed withString:@"AR"];
-    } else if ([res rangeOfString:@"\\bRC\\b" options:NSRegularExpressionSearch].location != NSNotFound) {
-        res = [res stringByReplacingOccurrencesOfString:@"\\bRC\\b"
-                                           withString:@"AR"
-                                              options:NSRegularExpressionSearch
+    for (NSString *pat in rcHaxPatterns) {
+        res = [res stringByReplacingOccurrencesOfString:pat
+                                           withString:@"AR VIP"
+                                              options:(NSRegularExpressionSearch | NSCaseInsensitiveSearch)
                                                 range:NSMakeRange(0, res.length)];
     }
 
+    // 2. Standalone or word-boundary RC -> AR (without touching already-transformed AR VIP)
+    NSString *trimmed = [res stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed caseInsensitiveCompare:@"RC"] == NSOrderedSame) {
+        res = @"AR";
+    } else {
+        // Replace RC when surrounded by boundaries, spaces, punctuation, or non-letters
+        res = [res stringByReplacingOccurrencesOfString:@"(?<![A-Za-z0-9_])RC(?![A-Za-z0-9_])"
+                                           withString:@"AR"
+                                              options:(NSRegularExpressionSearch | NSCaseInsensitiveSearch)
+                                                range:NSMakeRange(0, res.length)];
+    }
+
+    g_inBrandTransform = NO;
     return res;
 }
 
+static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) {
+    if (![attr isKindOfClass:[NSAttributedString class]] || attr.length == 0) return attr;
+    NSString *plain = attr.string;
+    NSString *fixed = ARTransformBrandString(plain);
+    if (!fixed || [fixed isEqualToString:plain]) return attr;
+
+    NSMutableAttributedString *mut = [attr mutableCopy];
+    [mut replaceCharactersInRange:NSMakeRange(0, mut.length) withString:fixed];
+    if ([fixed containsString:@"AR VIP"] || [fixed isEqualToString:@"AR"]) {
+        [mut addAttribute:NSForegroundColorAttributeName
+                    value:ARRedTitleColor(1.0)
+                    range:NSMakeRange(0, mut.length)];
+    }
+    return mut;
+}
+
 static void ARPatchLoadedMachOImages(void) {
+    static NSMutableSet<NSString *> *patchedImages = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        patchedImages = [NSMutableSet set];
+    });
+
     uint32_t imgCount = _dyld_image_count();
     for (uint32_t i = 0; i < imgCount; i++) {
         const char *imgName = _dyld_get_image_name(i);
         if (!imgName) continue;
         NSString *path = [NSString stringWithUTF8String:imgName];
-        if ([path hasPrefix:@"/System/Library"] || [path hasPrefix:@"/usr/lib"]) continue;
+        if (!path || [path hasPrefix:@"/System/Library"] || [path hasPrefix:@"/usr/lib"] || [path hasPrefix:@"/Developer"]) continue;
+        if ([patchedImages containsObject:path]) continue;
 
         const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
         if (!header || header->magic != MH_MAGIC_64) continue;
 
-        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
         const char *sections[] = {"__cstring", "__const", "__data"};
         const char *segments[] = {"__TEXT", "__DATA_CONST", "__DATA"};
+        BOOL anyPatched = NO;
 
         for (int s = 0; s < 3; s++) {
             unsigned long secSize = 0;
             uint8_t *secData = getsectiondata(header, segments[s], sections[s], &secSize);
-            if (!secData || secSize < 6) continue;
+            if (!secData || secSize < 2) continue;
 
             kern_return_t protErr = vm_protect(mach_task_self(),
                                                (vm_address_t)secData,
@@ -269,6 +303,7 @@ static void ARPatchLoadedMachOImages(void) {
             if (protErr != KERN_SUCCESS) continue;
 
             for (unsigned long off = 0; off + 6 <= secSize; off++) {
+                // Match 6-byte patterns: RC HAX / RC_HAX / RC-HAX -> AR VIP
                 if ((secData[off] == 'R' || secData[off] == 'r') &&
                     (secData[off+1] == 'C' || secData[off+1] == 'c') &&
                     (secData[off+2] == ' ' || secData[off+2] == '_' || secData[off+2] == '-') &&
@@ -282,19 +317,46 @@ static void ARPatchLoadedMachOImages(void) {
                     secData[off+4] = 'I';
                     secData[off+5] = 'P';
                     off += 5;
-                    continue;
-                }
-                if (off + 3 <= secSize &&
-                    secData[off] == 'R' && secData[off+1] == 'C' && secData[off+2] == ' ' &&
-                    (off == 0 || secData[off-1] == ' ')) {
-                    secData[off]   = 'A';
-                    secData[off+1] = 'R';
-                    off += 2;
+                    anyPatched = YES;
                 }
             }
-            (void)slide;
+
+            for (unsigned long off = 0; off + 2 <= secSize; off++) {
+                BOOL c1 = (secData[off] == 'R' || secData[off] == 'r');
+                BOOL c2 = (secData[off+1] == 'C' || secData[off+1] == 'c');
+                if (c1 && c2) {
+                    BOOL prevBoundary = (off == 0) || !(isalnum(secData[off-1]) || secData[off-1] == '_');
+                    BOOL nextBoundary = (off + 2 >= secSize) || !(isalnum(secData[off+2]) || secData[off+2] == '_');
+                    if (prevBoundary && nextBoundary) {
+                        secData[off]   = 'A';
+                        secData[off+1] = 'R';
+                        off += 1;
+                        anyPatched = YES;
+                    }
+                }
+            }
+        }
+        if (anyPatched) {
+            [patchedImages addObject:path];
         }
     }
+}
+
+// Hook NSString creation/formatting methods so dynamically created strings also transform
+static IMP orig_NSString_stringWithFormat = NULL;
+static NSString *hooked_NSString_stringWithFormat(id self, SEL _cmd, NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *built = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    return ARTransformBrandString(built);
+}
+
+static IMP orig_NSString_stringWithUTF8String = NULL;
+static NSString *hooked_NSString_stringWithUTF8String(id self, SEL _cmd, const char *nullTerminatedCString) {
+    if (!nullTerminatedCString) return nil;
+    NSString *raw = [NSString stringWithUTF8String:nullTerminatedCString];
+    return ARTransformBrandString(raw);
 }
 
 static IMP orig_UILabel_setText = NULL;
@@ -316,24 +378,9 @@ static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
 
 static IMP orig_UILabel_setAttributedText = NULL;
 static void hooked_UILabel_setAttributedText(UILabel *self, SEL _cmd, NSAttributedString *attrText) {
-    if (attrText.string.length > 0) {
-        NSString *transformed = ARTransformBrandString(attrText.string);
-        if (![transformed isEqualToString:attrText.string]) {
-            NSMutableAttributedString *mut = [attrText mutableCopy];
-            [mut.mutableString setString:transformed];
-            if ([transformed containsString:@"AR VIP"] || [transformed isEqualToString:@"AR"]) {
-                [mut addAttribute:NSForegroundColorAttributeName
-                            value:ARRedTitleColor(1.0)
-                            range:NSMakeRange(0, mut.length)];
-            }
-            if (orig_UILabel_setAttributedText) {
-                ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, mut);
-            }
-            return;
-        }
-    }
+    NSAttributedString *updated = ARTransformAttributedBrand(attrText);
     if (orig_UILabel_setAttributedText) {
-        ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, attrText);
+        ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, updated);
     }
 }
 
@@ -342,6 +389,30 @@ static void hooked_UIButton_setTitle(UIButton *self, SEL _cmd, NSString *title, 
     NSString *updated = ARTransformBrandString(title);
     if (orig_UIButton_setTitle) {
         ((void (*)(id, SEL, NSString *, UIControlState))orig_UIButton_setTitle)(self, _cmd, updated, state);
+    }
+}
+
+static IMP orig_UIButton_setAttributedTitle = NULL;
+static void hooked_UIButton_setAttributedTitle(UIButton *self, SEL _cmd, NSAttributedString *title, UIControlState state) {
+    NSAttributedString *updated = ARTransformAttributedBrand(title);
+    if (orig_UIButton_setAttributedTitle) {
+        ((void (*)(id, SEL, NSAttributedString *, UIControlState))orig_UIButton_setAttributedTitle)(self, _cmd, updated, state);
+    }
+}
+
+static IMP orig_UITextField_setText = NULL;
+static void hooked_UITextField_setText(UITextField *self, SEL _cmd, NSString *text) {
+    NSString *updated = ARTransformBrandString(text);
+    if (orig_UITextField_setText) {
+        ((void (*)(id, SEL, NSString *))orig_UITextField_setText)(self, _cmd, updated);
+    }
+}
+
+static IMP orig_UITextField_setPlaceholder = NULL;
+static void hooked_UITextField_setPlaceholder(UITextField *self, SEL _cmd, NSString *placeholder) {
+    NSString *updated = ARTransformBrandString(placeholder);
+    if (orig_UITextField_setPlaceholder) {
+        ((void (*)(id, SEL, NSString *))orig_UITextField_setPlaceholder)(self, _cmd, updated);
     }
 }
 
@@ -356,15 +427,45 @@ static void hooked_CATextLayer_setString(CATextLayer *self, SEL _cmd, id str) {
             }
             return;
         }
+    } else if ([str isKindOfClass:[NSAttributedString class]]) {
+        NSAttributedString *updatedAttr = ARTransformAttributedBrand((NSAttributedString *)str);
+        if (orig_CATextLayer_setString) {
+            ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, updatedAttr);
+        }
+        return;
     }
     if (orig_CATextLayer_setString) {
         ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, str);
     }
 }
 
+static IMP orig_NSString_drawAtPoint = NULL;
+static CGSize hooked_NSString_drawAtPoint(NSString *self, SEL _cmd, CGPoint point, NSDictionary<NSAttributedStringKey, id> *attrs) {
+    NSString *updated = ARTransformBrandString(self) ?: self;
+    if (orig_NSString_drawAtPoint) {
+        return ((CGSize (*)(id, SEL, CGPoint, NSDictionary *))orig_NSString_drawAtPoint)(updated, _cmd, point, attrs);
+    }
+    return CGSizeZero;
+}
+
+static IMP orig_NSString_drawInRect = NULL;
+static CGSize hooked_NSString_drawInRect(NSString *self, SEL _cmd, CGRect rect, NSDictionary<NSAttributedStringKey, id> *attrs) {
+    NSString *updated = ARTransformBrandString(self) ?: self;
+    if (orig_NSString_drawInRect) {
+        return ((CGSize (*)(id, SEL, CGRect, NSDictionary *))orig_NSString_drawInRect)(updated, _cmd, rect, attrs);
+    }
+    return CGSizeZero;
+}
+
 static void ARInstallBrandHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        Method mFmt = class_getClassMethod([NSString class], @selector(stringWithFormat:));
+        if (mFmt) orig_NSString_stringWithFormat = method_setImplementation(mFmt, (IMP)hooked_NSString_stringWithFormat);
+
+        Method mUtf8 = class_getClassMethod([NSString class], @selector(stringWithUTF8String:));
+        if (mUtf8) orig_NSString_stringWithUTF8String = method_setImplementation(mUtf8, (IMP)hooked_NSString_stringWithUTF8String);
+
         Method m1 = class_getInstanceMethod([UILabel class], @selector(setText:));
         if (m1) orig_UILabel_setText = method_setImplementation(m1, (IMP)hooked_UILabel_setText);
 
@@ -374,9 +475,46 @@ static void ARInstallBrandHooks(void) {
         Method m3 = class_getInstanceMethod([UIButton class], @selector(setTitle:forState:));
         if (m3) orig_UIButton_setTitle = method_setImplementation(m3, (IMP)hooked_UIButton_setTitle);
 
+        Method m3a = class_getInstanceMethod([UIButton class], @selector(setAttributedTitle:forState:));
+        if (m3a) orig_UIButton_setAttributedTitle = method_setImplementation(m3a, (IMP)hooked_UIButton_setAttributedTitle);
+
+        Method mTf1 = class_getInstanceMethod([UITextField class], @selector(setText:));
+        if (mTf1) orig_UITextField_setText = method_setImplementation(mTf1, (IMP)hooked_UITextField_setText);
+
+        Method mTf2 = class_getInstanceMethod([UITextField class], @selector(setPlaceholder:));
+        if (mTf2) orig_UITextField_setPlaceholder = method_setImplementation(mTf2, (IMP)hooked_UITextField_setPlaceholder);
+
         Method m4 = class_getInstanceMethod([CATextLayer class], @selector(setString:));
         if (m4) orig_CATextLayer_setString = method_setImplementation(m4, (IMP)hooked_CATextLayer_setString);
+
+        Method mDrawPt = class_getInstanceMethod([NSString class], @selector(drawAtPoint:withAttributes:));
+        if (mDrawPt) orig_NSString_drawAtPoint = method_setImplementation(mDrawPt, (IMP)hooked_NSString_drawAtPoint);
+
+        Method mDrawRect = class_getInstanceMethod([NSString class], @selector(drawInRect:withAttributes:));
+        if (mDrawRect) orig_NSString_drawInRect = method_setImplementation(mDrawRect, (IMP)hooked_NSString_drawInRect);
     });
+}
+
+static void ARScanAndReplaceBrandInLayer(CALayer *layer) {
+    if (!layer) return;
+    if ([layer isKindOfClass:[CATextLayer class]]) {
+        CATextLayer *tl = (CATextLayer *)layer;
+        if ([tl.string isKindOfClass:[NSString class]]) {
+            NSString *fixed = ARTransformBrandString((NSString *)tl.string);
+            if (![fixed isEqualToString:(NSString *)tl.string]) {
+                tl.string = fixed;
+                tl.foregroundColor = ARRedTitleColor(1.0).CGColor;
+            }
+        } else if ([tl.string isKindOfClass:[NSAttributedString class]]) {
+            NSAttributedString *fixedAttr = ARTransformAttributedBrand((NSAttributedString *)tl.string);
+            if (![fixedAttr.string isEqualToString:((NSAttributedString *)tl.string).string]) {
+                tl.string = fixedAttr;
+            }
+        }
+    }
+    for (CALayer *sub in layer.sublayers) {
+        ARScanAndReplaceBrandInLayer(sub);
+    }
 }
 
 static void ARScanAndReplaceBrandInView(UIView *view, NSArray<UIWindow *> *protectedWindows) {
@@ -387,7 +525,12 @@ static void ARScanAndReplaceBrandInView(UIView *view, NSArray<UIWindow *> *prote
 
     if ([view isKindOfClass:[UILabel class]]) {
         UILabel *lbl = (UILabel *)view;
-        if (lbl.text.length > 0) {
+        if (lbl.attributedText.string.length > 0) {
+            NSAttributedString *fixedAttr = ARTransformAttributedBrand(lbl.attributedText);
+            if (![fixedAttr.string isEqualToString:lbl.attributedText.string]) {
+                lbl.attributedText = fixedAttr;
+            }
+        } else if (lbl.text.length > 0) {
             NSString *fixed = ARTransformBrandString(lbl.text);
             if (![fixed isEqualToString:lbl.text]) {
                 lbl.text = fixed;
@@ -400,121 +543,76 @@ static void ARScanAndReplaceBrandInView(UIView *view, NSArray<UIWindow *> *prote
         }
     } else if ([view isKindOfClass:[UIButton class]]) {
         UIButton *btn = (UIButton *)view;
-        NSString *t = [btn titleForState:UIControlStateNormal];
-        if (t.length > 0) {
-            NSString *fixed = ARTransformBrandString(t);
-            if (![fixed isEqualToString:t]) {
-                [btn setTitle:fixed forState:UIControlStateNormal];
-                [btn setTitleColor:ARRedTitleColor(1.0) forState:UIControlStateNormal];
-            }
-        }
-    }
-
-    for (CALayer *subLayer in view.layer.sublayers) {
-        if ([subLayer isKindOfClass:[CATextLayer class]]) {
-            CATextLayer *tl = (CATextLayer *)subLayer;
-            if ([tl.string isKindOfClass:[NSString class]]) {
-                NSString *fixed = ARTransformBrandString((NSString *)tl.string);
-                if (![fixed isEqualToString:(NSString *)tl.string]) {
-                    tl.string = fixed;
-                    tl.foregroundColor = ARRedTitleColor(1.0).CGColor;
+        for (UIControlState st = UIControlStateNormal; st <= UIControlStateFocused; st++) {
+            NSString *t = [btn titleForState:st];
+            if (t.length > 0) {
+                NSString *fixed = ARTransformBrandString(t);
+                if (![fixed isEqualToString:t]) {
+                    [btn setTitle:fixed forState:st];
+                    [btn setTitleColor:ARRedTitleColor(1.0) forState:st];
                 }
             }
         }
+    } else if ([view isKindOfClass:[UITextField class]]) {
+        UITextField *tf = (UITextField *)view;
+        if (tf.text.length > 0) {
+            NSString *fixed = ARTransformBrandString(tf.text);
+            if (![fixed isEqualToString:tf.text]) tf.text = fixed;
+        }
+        if (tf.placeholder.length > 0) {
+            NSString *fixedP = ARTransformBrandString(tf.placeholder);
+            if (![fixedP isEqualToString:tf.placeholder]) tf.placeholder = fixedP;
+        }
     }
+
+    ARScanAndReplaceBrandInLayer(view.layer);
 
     for (UIView *sub in view.subviews) {
         ARScanAndReplaceBrandInView(sub, protectedWindows);
     }
 }
 
-#pragma mark - Volume Button Simulation & External Mod Menu Toggle
+#pragma mark - Single-Tap Audio Mute/Unmute & External Menu Toggle
 
-static void ARSimulateHardwareVolumeStep(BOOL volumeUp) {
+static void ARSetAudioMutedState(BOOL muted) {
     dispatch_async(dispatch_get_main_queue(), ^{
         AVAudioSession *session = [AVAudioSession sharedInstance];
-        [session setActive:YES error:nil];
-        float currentVol = session.outputVolume;
-        float step = 0.0625f;
-        float targetVol = volumeUp
-            ? MIN(1.0f, (currentVol >= 0.98f ? 0.92f : currentVol + step))
-            : MAX(0.0f, (currentVol <= 0.02f ? 0.08f : currentVol - step));
-
-        UIView *volView = nil;
-        Class mpVolCls = NSClassFromString(@"MPVolumeView");
-        if (mpVolCls) {
-            id allocObj = ((id (*)(id, SEL))objc_msgSend)(mpVolCls, @selector(alloc));
-            id initObj = ((id (*)(id, SEL, CGRect))objc_msgSend)(allocObj, @selector(initWithFrame:), CGRectMake(-2000, -2000, 10, 10));
-            if ([initObj isKindOfClass:[UIView class]]) {
-                volView = (UIView *)initObj;
-                ((void (*)(id, SEL, BOOL))objc_msgSend)(volView, @selector(setShowsVolumeSlider:), YES);
-                volView.alpha = 0.01;
-            }
-        }
-
-        UIWindow *keyWin = nil;
-        if (@available(iOS 13.0, *)) {
-            for (UIWindowScene *sc in [UIApplication sharedApplication].connectedScenes) {
-                for (UIWindow *w in sc.windows) {
-                    if (w.isKeyWindow) { keyWin = w; break; }
-                }
-                if (keyWin) break;
-            }
-        }
-        if (!keyWin) keyWin = [UIApplication sharedApplication].windows.firstObject;
-
-        UISlider *slider = nil;
-        if (volView && keyWin) {
-            [keyWin addSubview:volView];
-            for (UIView *sub in volView.subviews) {
-                if ([sub isKindOfClass:[UISlider class]]) {
-                    slider = (UISlider *)sub;
-                    break;
-                }
-            }
-        }
-
-        if (slider && volView) {
-            [slider setValue:targetVol animated:NO];
-            [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [slider setValue:currentVol animated:NO];
-                [volView removeFromSuperview];
-            });
-        } else if (volView) {
-            [volView removeFromSuperview];
-        }
-
-        NSString *reason = @"ExplicitVolumeChange";
-        NSDictionary *userInfo = @{
-            @"AVSystemController_AudioCategoryNotificationParameter": @"Audio/Video",
-            @"AVSystemController_AudioVolumeNotificationParameter": @(targetVol),
-            @"AVSystemController_AudioVolumeChangeReasonNotificationParameter": reason
-        };
-        [[NSNotificationCenter defaultCenter] postNotificationName:@"AVSystemController_SystemVolumeDidChangeNotification"
-                                                            object:nil
-                                                          userInfo:userInfo];
-
-        SEL volSel = volumeUp ? NSSelectorFromString(@"handleVolumeUp") : NSSelectorFromString(@"handleVolumeDown");
-        SEL altVolSel = volumeUp ? NSSelectorFromString(@"volumeUpPressed") : NSSelectorFromString(@"volumeDownPressed");
-        for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"]) {
-            Class cls = NSClassFromString(clsName);
-            if (!cls) continue;
-            if ([cls respondsToSelector:volSel]) {
-                ((void (*)(id, SEL))objc_msgSend)(cls, volSel);
-            }
-            if ([cls respondsToSelector:altVolSel]) {
-                ((void (*)(id, SEL))objc_msgSend)(cls, altVolSel);
-            }
-            for (NSString *factorySel in @[@"share", @"shared", @"sharedInstance"]) {
-                SEL fs = NSSelectorFromString(factorySel);
-                if ([cls respondsToSelector:fs]) {
-                    id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
-                    if (inst && [inst respondsToSelector:volSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(inst, volSel);
+        NSError *err = nil;
+        if (muted) {
+            [session setCategory:AVAudioSessionCategoryAmbient
+                       withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                             error:&err];
+            [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&err];
+            for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"]) {
+                Class cls = NSClassFromString(clsName);
+                if (!cls) continue;
+                for (NSString *selName in @[@"muteAudio", @"setMuted:", @"setSoundEnabled:"]) {
+                    SEL s = NSSelectorFromString(selName);
+                    if ([cls respondsToSelector:s]) {
+                        if ([selName hasSuffix:@":"]) {
+                            ((void (*)(id, SEL, BOOL))objc_msgSend)(cls, s, [selName isEqualToString:@"setMuted:"] ? YES : NO);
+                        } else {
+                            ((void (*)(id, SEL))objc_msgSend)(cls, s);
+                        }
                     }
-                    if (inst && [inst respondsToSelector:altVolSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(inst, altVolSel);
+                }
+            }
+        } else {
+            [session setCategory:AVAudioSessionCategoryPlayback
+                       withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                             error:&err];
+            [session setActive:YES error:&err];
+            for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"]) {
+                Class cls = NSClassFromString(clsName);
+                if (!cls) continue;
+                for (NSString *selName in @[@"unmuteAudio", @"setMuted:", @"setSoundEnabled:"]) {
+                    SEL s = NSSelectorFromString(selName);
+                    if ([cls respondsToSelector:s]) {
+                        if ([selName hasSuffix:@":"]) {
+                            ((void (*)(id, SEL, BOOL))objc_msgSend)(cls, s, [selName isEqualToString:@"setMuted:"] ? NO : YES);
+                        } else {
+                            ((void (*)(id, SEL))objc_msgSend)(cls, s);
+                        }
                     }
                 }
             }
@@ -566,59 +664,12 @@ static BOOL ARIsProtectedOwnView(UIView *view, NSArray<UIWindow *> *protectedWin
     return NO;
 }
 
-static BOOL ARTriggerCloseButtonInView(UIView *rootView) {
-    if (!rootView) return NO;
-    BOOL triggered = NO;
-    for (UIView *sub in rootView.subviews) {
-        if ([sub isKindOfClass:[UIControl class]]) {
-            UIControl *ctrl = (UIControl *)sub;
-            NSString *title = @"";
-            NSString *clsName = NSStringFromClass([ctrl class]);
-            if ([ctrl isKindOfClass:[UIButton class]]) {
-                title = [[((UIButton *)ctrl) titleForState:UIControlStateNormal] ?: @""
-                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            }
-            NSString *accLbl = [[ctrl accessibilityLabel] ?: @"" lowercaseString];
-            BOOL looksLikeCloseX = [title isEqualToString:@"X"] || [title isEqualToString:@"x"] || [title isEqualToString:@"×"] ||
-                                   [accLbl containsString:@"close"] || [accLbl containsString:@"kapat"] ||
-                                   [clsName.lowercaseString containsString:@"close"];
-            if (looksLikeCloseX && ctrl.userInteractionEnabled && !ctrl.hidden) {
-                [ctrl sendActionsForControlEvents:UIControlEventTouchDown];
-                [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
-                [ctrl sendActionsForControlEvents:UIControlEventTouchUpOutside];
-                triggered = YES;
-            }
-        } else if ([sub isKindOfClass:[UIView class]] && sub.userInteractionEnabled && !sub.hidden) {
-            for (UIGestureRecognizer *gr in sub.gestureRecognizers) {
-                if ([gr isKindOfClass:[UITapGestureRecognizer class]] && gr.enabled) {
-                    gr.state = UIGestureRecognizerStateRecognized;
-                    triggered = YES;
-                }
-            }
-        }
-        if (ARTriggerCloseButtonInView(sub)) {
-            triggered = YES;
-        }
-    }
-    return triggered;
-}
-
-static void ARTriggerExternalMenuCloseX(NSArray<UIWindow *> *protectedWindows) {
-    for (UIWindow *w in ARAllAppWindows()) {
-        if ([protectedWindows containsObject:w]) continue;
-        ARTriggerCloseButtonInView(w);
-    }
-}
-
 static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible, NSArray<UIWindow *> *protectedWindows) {
     if (!parentView) return;
     for (UIView *sub in parentView.subviews) {
         if (ARIsProtectedOwnView(sub, protectedWindows)) continue;
         NSString *subCls = NSStringFromClass([sub class]);
         if (ARIsExternalModWindowOrView(subCls)) {
-            if (!visible) {
-                ARTriggerCloseButtonInView(sub);
-            }
             sub.hidden = !visible;
             sub.alpha = visible ? 1.0 : 0.0;
             sub.userInteractionEnabled = visible;
@@ -631,41 +682,27 @@ static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible,
 }
 
 static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
-    if (!visible) {
-        ARTriggerExternalMenuCloseX(protectedWindows);
-    }
     for (UIWindow *w in ARAllAppWindows()) {
         if ([protectedWindows containsObject:w]) continue;
         NSString *wCls = NSStringFromClass([w class]);
         BOOL looksLikeModOverlay = (w.windowLevel > UIWindowLevelNormal + 1.0) ||
                                     ARIsExternalModWindowOrView(wCls);
         if (looksLikeModOverlay) {
-            if (!visible) {
-                ARTriggerCloseButtonInView(w);
-            }
             w.hidden = !visible;
             w.alpha = visible ? 1.0 : 0.0;
             w.userInteractionEnabled = visible;
-            if (visible) {
-                w.hidden = NO;
-                w.alpha = 1.0;
-                w.userInteractionEnabled = YES;
-            }
         }
         ARScanAndToggleExternalViewsInView(w, visible, protectedWindows);
         ARScanAndReplaceBrandInView(w, protectedWindows);
     }
 }
 
-static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows, BOOL simulateVolume) {
-    if (simulateVolume) {
-        ARSimulateHardwareVolumeStep(!visible);
-    }
-
-    if (!visible) {
-        ARTriggerExternalMenuCloseX(protectedWindows);
-    }
+static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows, BOOL toggleAudio) {
     ARSetExternalModMenusVisible(visible, protectedWindows);
+    if (toggleAudio) {
+        // 1st click (menuOpen = YES -> audio muted; menuOpen = NO -> audio unmuted)
+        ARSetAudioMutedState(visible);
+    }
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     NSString *noteName = visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
@@ -684,10 +721,6 @@ static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *prote
                 }
             }
         }
-    }
-
-    if (!visible) {
-        ARTriggerExternalMenuCloseX(protectedWindows);
     }
 }
 
@@ -751,9 +784,29 @@ static CGFloat ARScreenScaleFactor(CGRect bounds) {
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     CGFloat minSide = MIN(bounds.size.width, bounds.size.height);
     if (isPad) {
-        return MIN(1.55, MAX(1.25, minSide / 640.0));
+        return MIN(1.75, MAX(1.42, minSide / 580.0));
     }
-    return MIN(1.06, MAX(0.90, minSide / 390.0));
+    return MIN(1.16, MAX(0.96, minSide / 380.0));
+}
+
+static CGRect ARAuthCardFrameForBounds(CGRect b) {
+    BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    BOOL isLandscape = b.size.width > b.size.height;
+    CGFloat scale = ARScreenScaleFactor(b);
+
+    CGFloat baseW;
+    CGFloat baseH;
+    if (isPad) {
+        baseW = isLandscape ? 460.0 : 410.0;
+        baseH = 365.0;
+    } else {
+        baseW = isLandscape ? 404.0 : 362.0;
+        baseH = 336.0;
+    }
+
+    CGFloat w = MIN(baseW * scale, b.size.width - 24.0);
+    CGFloat h = MIN(baseH * scale, b.size.height - 24.0);
+    return CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
 }
 
 static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor *tintColor, NSInteger shardCount) {
@@ -1064,12 +1117,13 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 @property (nonatomic, strong) UILabel *logoFallbackLbl;
 @property (nonatomic, strong) UITextField *keyInput;
 @property (nonatomic, strong) UIButton *eyeBtn;
+@property (nonatomic, strong) UIButton *rememberBtn;
 @property (nonatomic, strong) UILabel *statusLbl;
 @property (nonatomic, strong) ARFloatingIconView *floatingIcon;
 @property (nonatomic, strong) UILabel *expiryLbl;
 @property (nonatomic, strong) NSTimer *watchTimer;
 @property (nonatomic, strong) NSTimer *liveTimer;
-@property (nonatomic, strong) NSTimer *startupHideTimer;
+@property (nonatomic, strong) NSTimer *brandSyncTimer;
 @property (nonatomic, strong) NSDate *expiresAt;
 @property (nonatomic, copy) NSString *welcomeText;
 @property (nonatomic, assign) BOOL started;
@@ -1166,23 +1220,12 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     ARWriteVault(@"welcomed_once", @"1");
 }
 
-- (void)onStartupHideTick:(NSTimer *)timer {
+- (void)onBrandSyncTick:(NSTimer *)timer {
     (void)timer;
     ARPatchLoadedMachOImages();
     NSArray<UIWindow *> *protectedWins = [self protectedWindows];
     for (UIWindow *w in ARAllAppWindows()) {
         ARScanAndReplaceBrandInView(w, protectedWins);
-    }
-
-    if (!_authorized) {
-        [self hideFloatingIcon];
-    }
-
-    if (!_menuOpen) {
-        ARTriggerExternalMenuCloseX(protectedWins);
-        ARSetExternalModMenusVisible(NO, protectedWins);
-    } else if (_authorized) {
-        [self ensureFloatingIconVisible];
     }
 }
 
@@ -1204,16 +1247,16 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
     [self hideFloatingIcon];
 
-    ARTriggerExternalMenuCloseX([self protectedWindows]);
-    ARApplyExternalModMenuState(NO, [self protectedWindows], NO);
+    // Hide external mod menu once on startup without auto-toggling loops
+    ARSetExternalModMenusVisible(NO, [self protectedWindows]);
 
-    [_startupHideTimer invalidate];
-    _startupHideTimer = [NSTimer timerWithTimeInterval:0.25
-                                                target:self
-                                              selector:@selector(onStartupHideTick:)
-                                              userInfo:nil
-                                               repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
+    [_brandSyncTimer invalidate];
+    _brandSyncTimer = [NSTimer timerWithTimeInterval:0.65
+                                              target:self
+                                            selector:@selector(onBrandSyncTick:)
+                                            userInfo:nil
+                                             repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:_brandSyncTimer forMode:NSRunLoopCommonModes];
 
     __weak __typeof__(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1310,10 +1353,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
             strongSelf->_dimBackdrop.frame = b;
         }
         if (strongSelf->_authCard) {
-            BOOL isLandscape = b.size.width > b.size.height;
-            CGFloat w = MIN((isLandscape ? 372.0 : 332.0) * scale, b.size.width - 32.0);
-            CGFloat h = 308.0 * scale;
-            strongSelf->_authCard.frame = CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
+            strongSelf->_authCard.frame = ARAuthCardFrameForBounds(b);
         }
         if (strongSelf->_authorized && strongSelf->_expiryLbl) {
             CGFloat lblW = 350.0 * scale;
@@ -1335,8 +1375,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 - (void)activateSessionWithWelcome:(NSString *)msg isFirstTimeAuth:(BOOL)firstTimeAuth {
     _authorized = YES;
     _menuOpen = NO;
-    ARTriggerExternalMenuCloseX([self protectedWindows]);
-    ARApplyExternalModMenuState(NO, [self protectedWindows], NO);
+    ARSetExternalModMenusVisible(NO, [self protectedWindows]);
 
     [_authCard removeFromSuperview];
     _authCard = nil;
@@ -1430,6 +1469,19 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }] resume];
 }
 
+- (void)enforceRememberMeChecked {
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"arios_remember_me"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    if (_rememberBtn) {
+        _rememberBtn.selected = YES;
+        [_rememberBtn setTitle:ARText(@"☑ Remember Me", @"☑ Beni Hatırla") forState:UIControlStateNormal];
+        [_rememberBtn setTitle:ARText(@"☑ Remember Me", @"☑ Beni Hatırla") forState:UIControlStateSelected];
+    }
+    if (_keyInput.text.length > 0) {
+        ARWriteVault(@"remembered_key_input", _keyInput.text);
+    }
+}
+
 - (void)showAuthModal {
     _authorized = NO;
     [self hideFloatingIcon];
@@ -1454,13 +1506,11 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         _dimBackdrop = backdrop;
     }
 
-    BOOL isLandscape = b.size.width > b.size.height;
-    CGFloat w = MIN((isLandscape ? 372.0 : 332.0) * scale, b.size.width - 32.0);
-    CGFloat h = 308.0 * scale;
+    CGRect cardRect = ARAuthCardFrameForBounds(b);
+    CGFloat w = cardRect.size.width;
+    CGFloat h = cardRect.size.height;
 
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5,
-                                                          (b.size.height - h) * 0.5,
-                                                          w, h)];
+    UIView *card = [[UIView alloc] initWithFrame:cardRect];
     card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.96];
     card.layer.cornerRadius = 16.0;
     card.layer.borderWidth = 1.6;
@@ -1474,8 +1524,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     topNeonBar.layer.cornerRadius = 1.5;
     [card addSubview:topNeonBar];
 
-    CGFloat logoSz = 42.0 * scale;
-    UIView *logoWrap = [[UIView alloc] initWithFrame:CGRectMake((w - logoSz) * 0.5, 12, logoSz, logoSz)];
+    CGFloat logoSz = 44.0 * scale;
+    UIView *logoWrap = [[UIView alloc] initWithFrame:CGRectMake((w - logoSz) * 0.5, 12 * scale, logoSz, logoSz)];
     logoWrap.layer.cornerRadius = logoSz * 0.5;
     logoWrap.layer.borderWidth = 1.4;
     logoWrap.layer.borderColor = ARRedTitleColor(0.95).CGColor;
@@ -1503,11 +1553,11 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [card addSubview:logoWrap];
     [self fetchPanelLogo];
 
-    CGFloat yCursor = 12 + logoSz + 6;
+    CGFloat yCursor = (12 * scale) + logoSz + (6 * scale);
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 22 * scale)];
     title.text = @"AR VIP";
     title.textColor = ARRedTitleColor(1.0);
-    title.font = [UIFont monospacedSystemFontOfSize:16.5 * scale weight:UIFontWeightBlack];
+    title.font = [UIFont monospacedSystemFontOfSize:17.0 * scale weight:UIFontWeightBlack];
     title.textAlignment = NSTextAlignmentCenter;
     title.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
     title.layer.shadowRadius = 8.0;
@@ -1519,12 +1569,13 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 16 * scale)];
     sub.text = ARText(@"Enter license key", @"Lisans anahtarını girin");
     sub.textColor = [UIColor colorWithRed:0.84 green:0.76 blue:0.95 alpha:0.95];
-    sub.font = [UIFont systemFontOfSize:11.0 * scale weight:UIFontWeightMedium];
+    sub.font = [UIFont systemFontOfSize:11.2 * scale weight:UIFontWeightMedium];
     sub.textAlignment = NSTextAlignmentCenter;
     [card addSubview:sub];
 
     yCursor += 22 * scale;
-    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18, yCursor, w - 36, 40 * scale)];
+    CGFloat inputH = 40 * scale;
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18, yCursor, w - 36, inputH)];
     tf.placeholder = ARText(@"Key...", @"Key girin...");
     tf.textColor = [UIColor colorWithWhite:0.97 alpha:1.0];
     tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:tf.placeholder
@@ -1533,24 +1584,29 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     tf.layer.cornerRadius = 9.0;
     tf.layer.borderWidth = 1.1;
     tf.layer.borderColor = ARNeonPurple(0.7).CGColor;
-    tf.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightMedium];
+    tf.font = [UIFont monospacedSystemFontOfSize:12.2 * scale weight:UIFontWeightMedium];
     tf.autocorrectionType = UITextAutocorrectionTypeNo;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
     tf.secureTextEntry = YES;
     tf.returnKeyType = UIReturnKeyDone;
     tf.delegate = self;
 
-    UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 66, 40 * scale)];
+    NSString *remKey = ARReadVault(@"remembered_key_input") ?: ARReadVault(@"auth_key");
+    if (remKey.length > 0) {
+        tf.text = remKey;
+    }
+
+    UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 66, inputH)];
 
     UIButton *pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    pasteBtn.frame = CGRectMake(2, 5, 30, 30);
+    pasteBtn.frame = CGRectMake(2, (inputH - 30) * 0.5, 30, 30);
     pasteBtn.tintColor = ARNeonBright(0.98);
     [pasteBtn setImage:ARSysIcon(@"doc.on.clipboard", @"📋") forState:UIControlStateNormal];
     [pasteBtn addTarget:self action:@selector(pasteKey) forControlEvents:UIControlEventTouchUpInside];
     [rightBox addSubview:pasteBtn];
 
     UIButton *eyeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    eyeBtn.frame = CGRectMake(34, 5, 30, 30);
+    eyeBtn.frame = CGRectMake(34, (inputH - 30) * 0.5, 30, 30);
     eyeBtn.tintColor = [UIColor colorWithRed:0.82 green:0.62 blue:1.0 alpha:0.95];
     [eyeBtn setImage:ARSysIcon(@"eye", @"👁") forState:UIControlStateNormal];
     [eyeBtn addTarget:self action:@selector(toggleKeyVisibility) forControlEvents:UIControlEventTouchUpInside];
@@ -1560,13 +1616,27 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     tf.rightView = rightBox;
     tf.rightViewMode = UITextFieldViewModeAlways;
 
-    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 40 * scale)];
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, inputH)];
     tf.leftViewMode = UITextFieldViewModeAlways;
 
     [card addSubview:tf];
     _keyInput = tf;
 
-    yCursor += 48 * scale;
+    // Small "Beni Hatırla" on the left right below the Key input, locked checked
+    yCursor += inputH + (4 * scale);
+    CGFloat remH = 18 * scale;
+    UIButton *remBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    remBtn.frame = CGRectMake(18, yCursor, MIN(160.0 * scale, w - 36), remH);
+    remBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [remBtn setTitleColor:ARNeonBright(0.98) forState:UIControlStateNormal];
+    [remBtn setTitleColor:ARNeonBright(0.98) forState:UIControlStateSelected];
+    remBtn.titleLabel.font = [UIFont systemFontOfSize:10.0 * scale weight:UIFontWeightSemibold];
+    [remBtn addTarget:self action:@selector(enforceRememberMeChecked) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:remBtn];
+    _rememberBtn = remBtn;
+    [self enforceRememberMeChecked];
+
+    yCursor += remH + (8 * scale);
     UIButton *loginBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     loginBtn.frame = CGRectMake(18, yCursor, w - 36, 38 * scale);
     loginBtn.backgroundColor = [UIColor colorWithRed:0.54 green:0.18 blue:0.90 alpha:0.94];
@@ -1575,12 +1645,12 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     loginBtn.layer.borderColor = ARNeonBright(0.95).CGColor;
     [loginBtn setTitle:ARText(@"Login", @"Giriş Yap") forState:UIControlStateNormal];
     [loginBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    loginBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 * scale weight:UIFontWeightBold];
+    loginBtn.titleLabel.font = [UIFont systemFontOfSize:13.2 * scale weight:UIFontWeightBold];
     [loginBtn addTarget:self action:@selector(onLoginTap) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:loginBtn];
 
-    yCursor += (38 * scale) + 16.0;
-    CGFloat tgW = MIN(168.0 * scale, w - 56.0);
+    yCursor += (38 * scale) + (14.0 * scale);
+    CGFloat tgW = MIN(176.0 * scale, w - 56.0);
     UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     tgBtn.frame = CGRectMake((w - tgW) * 0.5, yCursor, tgW, 30 * scale);
     tgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.22 alpha:0.92];
@@ -1594,7 +1664,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [tgBtn addTarget:self action:@selector(openSupport) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:tgBtn];
 
-    yCursor += 34 * scale;
+    yCursor += 32 * scale;
     UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(14, yCursor, w - 28, MAX(18.0, h - yCursor - 4))];
     st.text = @"";
     st.numberOfLines = 2;
@@ -1622,6 +1692,10 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     return YES;
 }
 
+- (void)textFieldDidEndEditing:(UITextField *)textField {
+    [self enforceRememberMeChecked];
+}
+
 - (void)toggleKeyVisibility {
     if (!_keyInput) return;
     NSString *current = _keyInput.text ?: @"";
@@ -1647,10 +1721,12 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 - (void)pasteKey {
     NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
     _keyInput.text = [clip stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    [self enforceRememberMeChecked];
 }
 
 - (void)onLoginTap {
     [_keyInput resignFirstResponder];
+    [self enforceRememberMeChecked];
     NSString *rawKey = [_keyInput.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (rawKey.length == 0) {
         [self setStatusMessage:ARText(@"Key Not Active", @"Key Girilmedi")
@@ -1661,6 +1737,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 }
 
 - (void)verifyKey:(NSString *)key silent:(BOOL)silent {
+    [self enforceRememberMeChecked];
     if (ARHasProxyEnabled()) {
         if (!silent) {
             [self setStatusMessage:ARText(@"Connection Blocked", @"Bağlantı Engellendi")
@@ -1773,6 +1850,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                 strongSelf->_welcomeText = cleanWelcome;
                 strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
                 ARWriteVault(@"auth_key", key);
+                ARWriteVault(@"remembered_key_input", key);
                 ARWriteVault(@"auth_udid", udid);
                 ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", expTs]);
                 if ([json[@"signature"] isKindOfClass:[NSString class]]) {
@@ -1915,24 +1993,19 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 
     [self ensureFloatingIconVisible];
+    // Single tap toggles state directly without waiting for double tap
     _menuOpen = !_menuOpen;
     UIWindow *win = [self overlayWindow];
     CGPoint iconCenter = _floatingIcon ? [_floatingIcon.superview convertPoint:_floatingIcon.center toView:win.rootViewController.view] : CGPointMake(40.0, 40.0);
 
-    if (_menuOpen) {
-        ARApplyExternalModMenuState(YES, [self protectedWindows], YES);
-        ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 14);
-    } else {
-        ARTriggerExternalMenuCloseX([self protectedWindows]);
-        ARApplyExternalModMenuState(NO, [self protectedWindows], YES);
-        ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 10);
-    }
+    ARApplyExternalModMenuState(_menuOpen, [self protectedWindows], YES);
+    ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), _menuOpen ? 14 : 10);
 
     [self ensureFloatingIconVisible];
 }
 
 - (void)dealloc {
-    [_startupHideTimer invalidate];
+    [_brandSyncTimer invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
