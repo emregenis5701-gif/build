@@ -5,7 +5,6 @@
 #import <QuartzCore/QuartzCore.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <AVFoundation/AVFoundation.h>
-#import <MediaPlayer/MediaPlayer.h>
 #import <CFNetwork/CFNetwork.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -420,9 +419,18 @@ static void ARSimulateHardwareVolumeStep(BOOL volumeUp) {
             ? MIN(1.0f, (currentVol >= 0.98f ? 0.92f : currentVol + step))
             : MAX(0.0f, (currentVol <= 0.02f ? 0.08f : currentVol - step));
 
-        MPVolumeView *volView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-2000, -2000, 10, 10)];
-        volView.showsVolumeSlider = YES;
-        volView.alpha = 0.01;
+        UIView *volView = nil;
+        Class mpVolCls = NSClassFromString(@"MPVolumeView");
+        if (mpVolCls) {
+            id allocObj = ((id (*)(id, SEL))objc_msgSend)(mpVolCls, @selector(alloc));
+            id initObj = ((id (*)(id, SEL, CGRect))objc_msgSend)(allocObj, @selector(initWithFrame:), CGRectMake(-2000, -2000, 10, 10));
+            if ([initObj isKindOfClass:[UIView class]]) {
+                volView = (UIView *)initObj;
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(volView, @selector(setShowsVolumeSlider:), YES);
+                volView.alpha = 0.01;
+            }
+        }
+
         UIWindow *keyWin = nil;
         if (@available(iOS 13.0, *)) {
             for (UIWindowScene *sc in [UIApplication sharedApplication].connectedScenes) {
@@ -433,24 +441,26 @@ static void ARSimulateHardwareVolumeStep(BOOL volumeUp) {
             }
         }
         if (!keyWin) keyWin = [UIApplication sharedApplication].windows.firstObject;
-        [keyWin addSubview:volView];
 
         UISlider *slider = nil;
-        for (UIView *sub in volView.subviews) {
-            if ([sub isKindOfClass:[UISlider class]]) {
-                slider = (UISlider *)sub;
-                break;
+        if (volView && keyWin) {
+            [keyWin addSubview:volView];
+            for (UIView *sub in volView.subviews) {
+                if ([sub isKindOfClass:[UISlider class]]) {
+                    slider = (UISlider *)sub;
+                    break;
+                }
             }
         }
 
-        if (slider) {
+        if (slider && volView) {
             [slider setValue:targetVol animated:NO];
             [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [slider setValue:currentVol animated:NO];
                 [volView removeFromSuperview];
             });
-        } else {
+        } else if (volView) {
             [volView removeFromSuperview];
         }
 
