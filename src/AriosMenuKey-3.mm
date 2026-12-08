@@ -580,10 +580,10 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
 static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     CGFloat scale = ARScreenScaleFactor(b);
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat w = MIN(isPad ? 300.0 * scale : 240.0 * scale, b.size.width - 24.0);
+    CGFloat w = MIN(isPad ? 306.0 * scale : 252.0 * scale, b.size.width - 24.0);
     CGFloat h = (isPad ? 42.0 : 34.0) * scale;
-    CGFloat safeTop = MAX(8.0 * scale, ARCurrentTopSafeInset() + 2.0);
-    return CGRectMake((b.size.width - w) * 0.5, safeTop, w, h);
+    CGFloat topY = MAX(6.0 * scale, ARCurrentTopSafeInset() * 0.65 + 4.0);
+    return CGRectMake((b.size.width - w) * 0.5, topY, w, h);
 }
 
 @interface ARKeyModalWindow : UIWindow
@@ -1140,30 +1140,33 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     }
 }
 
-// Plain red text only at top-center, no box, no border, no background, non-interactive
+// Red text positioned cleanly over top-center to cover underlying watermark without oversized box
 - (void)ensureTopStreamBanner {
     UIWindow *win = [self modalWindow];
     win.hidden = NO;
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
     CGRect frame = ARTopStreamLabelFrameForBounds(b);
+    UIColor *maskBg = [UIColor colorWithRed:0.05 green:0.04 blue:0.06 alpha:0.96];
 
     if (!_topStreamTextGroup) {
         UIView *group = [[UIView alloc] initWithFrame:frame];
         group.userInteractionEnabled = NO;
-        group.backgroundColor = [UIColor clearColor];
+        group.backgroundColor = maskBg;
         group.opaque = NO;
+        group.layer.cornerRadius = 6.0;
+        group.clipsToBounds = YES;
         group.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
 
         UIColor *redInk = [UIColor colorWithRed:1.0 green:0.08 blue:0.12 alpha:1.0];
 
         UILabel *line1 = [[UILabel alloc] initWithFrame:CGRectZero];
         line1.userInteractionEnabled = NO;
-        line1.backgroundColor = [UIColor clearColor];
+        line1.backgroundColor = maskBg;
         line1.text = ARTopStreamTgLine();
         line1.textAlignment = NSTextAlignmentCenter;
         line1.textColor = redInk;
-        line1.font = [UIFont monospacedSystemFontOfSize:11.5 * scale weight:UIFontWeightBlack];
+        line1.font = [UIFont monospacedSystemFontOfSize:11.0 * scale weight:UIFontWeightBlack];
         line1.adjustsFontSizeToFitWidth = YES;
         line1.minimumScaleFactor = 0.72;
         [group addSubview:line1];
@@ -1171,11 +1174,11 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 
         UILabel *line2 = [[UILabel alloc] initWithFrame:CGRectZero];
         line2.userInteractionEnabled = NO;
-        line2.backgroundColor = [UIColor clearColor];
+        line2.backgroundColor = maskBg;
         line2.text = ARTopStreamSubLine();
         line2.textAlignment = NSTextAlignmentCenter;
         line2.textColor = redInk;
-        line2.font = [UIFont monospacedSystemFontOfSize:10.5 * scale weight:UIFontWeightBlack];
+        line2.font = [UIFont monospacedSystemFontOfSize:10.0 * scale weight:UIFontWeightBlack];
         line2.adjustsFontSizeToFitWidth = YES;
         line2.minimumScaleFactor = 0.75;
         [group addSubview:line2];
@@ -1185,13 +1188,21 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
         _topStreamTextGroup = group;
     } else {
         _topStreamTextGroup.frame = frame;
-        _topStreamTextGroup.backgroundColor = [UIColor clearColor];
+        _topStreamTextGroup.backgroundColor = maskBg;
+        _topStreamTextGroup.layer.cornerRadius = 6.0;
+        _topStreamTextGroup.clipsToBounds = YES;
         _topStreamTextGroup.userInteractionEnabled = NO;
-        if (_topStreamPrimaryLbl && _topStreamPrimaryLbl.text.length == 0) {
-            _topStreamPrimaryLbl.text = ARTopStreamTgLine();
+        if (_topStreamPrimaryLbl) {
+            _topStreamPrimaryLbl.backgroundColor = maskBg;
+            if (_topStreamPrimaryLbl.text.length == 0) {
+                _topStreamPrimaryLbl.text = ARTopStreamTgLine();
+            }
         }
-        if (_topStreamSubLbl && _topStreamSubLbl.text.length == 0) {
-            _topStreamSubLbl.text = ARTopStreamSubLine();
+        if (_topStreamSubLbl) {
+            _topStreamSubLbl.backgroundColor = maskBg;
+            if (_topStreamSubLbl.text.length == 0) {
+                _topStreamSubLbl.text = ARTopStreamSubLine();
+            }
         }
         [win.rootViewController.view bringSubviewToFront:_topStreamTextGroup];
     }
