@@ -388,8 +388,8 @@ static NSString *ARTransformBrandString(NSString *str) {
     NSString *res = [str copy];
 
     NSArray<NSString *> *rcHaxPatterns = @[
-        @"RC[\s_\-]*HAX",
-        @"RC[\s_\-]*HX",
+        @"RC[\\s_\\-]*HAX",
+        @"RC[\\s_\\-]*HX",
         @"RCHAX",
         @"RCHX"
     ];
@@ -763,6 +763,8 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     return [super pointInside:point withEvent:event];
 }
 @end
+
+static void ARInstallMeemoAndAnogsIntegration(void);
 
 @interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) ARKeyModalWindow *modalWin;
@@ -1926,7 +1928,7 @@ static void hooked_MM_UIButton_sendAction(UIButton *self, SEL _cmd, SEL action, 
     NSString *selStr = action ? NSStringFromSelector(action) : @"";
     if ([title rangeOfString:@"Reset Guest" options:NSCaseInsensitiveSearch].location != NSNotFound ||
         [selStr rangeOfString:@"resetGuest" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [selStr rangeOfString:@"ResetGuest" options:NSNoneLiteralSearch].location != NSNotFound) {
+        [selStr rangeOfString:@"ResetGuest" options:NSLiteralSearch].location != NSNotFound) {
         ARRotateGuestSessionState();
     }
     if (orig_MM_UIButton_sendAction) {
